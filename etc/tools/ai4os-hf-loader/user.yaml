@@ -1,0 +1,86 @@
+---
+# User customizable configuration to make a deployment in Nomad.
+# Additional non-customizable values (eg. ports) are hardcoded in `job.nomad`.
+
+# All conf parameters follow the same structure:
+# varname:
+#  name: name of the parameter to be displayed to end user (mandatory)
+#  value: (default) value of the parameter (mandatory)
+#  options: restricted set of values that the parameter can take (optional)
+#  description: some comments on the parameter to be displayed to the end user (optional)
+
+# CPU/RAM limits are based on the current have GPU flavours we (IFCA) have deployed:
+# * g13-gpuib-8-86:
+#     - 8 GPUs Nvidia Tesla T4
+#     - 86 VCPUs --> ~9.6 cores / gpu (reserving 10% for the node)
+#     - 351 GB RAM --> ~40 GB / gpu (reserving 10% for the node)
+# * g12-gpuib-2-64:
+#     - 2 GPUs Nvidia Tesla V100
+#     - 64 VCPUs --> ~28 cores / gpu (reserving 10% for the node)
+#     - 127 GB RAM --> ~57 GB / gpu (reserving 10% for the node)
+
+general:
+  title:
+    name: Deployment title
+    value: ''
+    description: Provide short title for this deployment (less than 45 characters). Useful when you have lots of different active deployments.
+
+  desc:
+    name: Deployment description
+    value: ''
+    description: Provide some additional extended information about this deployment.
+
+  docker_image:
+    name: Docker image
+    value: 'ai4oshub/ai4os-hf-loader'
+    description: Docker image to be used.
+
+  docker_tag:
+    name: Docker tag
+    value: 'latest'
+    description: Docker tag to use. Tags are module dependent.
+    options: ['latest']
+
+  model_id:
+    name: Hugging Face model
+    value: ''
+    description: Model from the curated catalogue of Hugging Face models checked for this tool.
+    options: []
+
+  custom_model_id:
+    name: Custom Hugging Face model (advanced)
+    value: ''
+    description: Any other public Hugging Face model, written as owner/name (e.g. dslim/bert-base-NER) or as the link to its page (https://huggingface.co/dslim/bert-base-NER). If set, it is used instead of the model above. It is checked before deployment (supported task, transformers model, safetensors weights, no custom code).
+
+  datacenter:
+    name: Datacenter
+    value: ''
+    options: ['']
+    description: Sometimes, due to ISO or privacy compliance, you are required to deploy on a particular datacenter. This option allows to force your deployment to land on a specific datacenter.
+
+hardware:
+  cpu_num:
+    name: Number of CPUs
+    value: 4
+    range: [1, 10]
+
+  gpu_num:
+    name: Number of GPUs
+    value: 0
+    range: [0, 1]
+
+  gpu_type:
+    name: GPU model
+    value: ''
+    options: ['']
+    description: Fill this field only if you have a *hard* requirement for a given kind of GPU model.
+
+  ram:
+    name: RAM memory (in MB)
+    value: 8000
+    range: [2000, 40000]
+
+  disk:
+    name: Disk memory (in MB)
+    value: 20000  # models up to 5 GB, plus their download cache
+    range: [1000, 50000]

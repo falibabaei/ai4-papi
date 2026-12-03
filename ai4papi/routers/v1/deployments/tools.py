@@ -173,7 +173,7 @@ def get_deployment(
                 k for k in job["active_endpoints"] if k not in ignore
             ]
 
-    if tool_id == "ai4os-ai4life-loader":
+    if tool_id in ["ai4os-ai4life-loader", "ai4os-hf-loader"]:
         job["main_endpoint"] = "ui"  # instead of deepaas
 
     if tool_id == "ai4os-nvflare":
@@ -883,6 +883,63 @@ def create_deployment(
 
         # Convert template to Nomad conf
         nomad_conf = nomad_utils.load_job_conf(nomad_conf_str)
+
+        tasks = nomad_conf["TaskGroups"][0]["Tasks"]
+        usertask = [t for t in tasks if t["Name"] == "main"][0]
+
+        # Modify the GPU section
+        if user_conf["hardware"]["gpu_num"] <= 0:
+            # Delete GPU section in CPU deployments
+            usertask["Resources"]["Devices"] = None
+        else:
+            # If gpu_type not provided, remove constraint to GPU model
+            if not user_conf["hardware"]["gpu_type"]:
+                usertask["Resources"]["Devices"][0]["Constraints"] = None
+
+    elif tool_name == "ai4os-hf-loader":
+        # Custom model (checked now) or catalogue model (already checked),
+        # always pinned to the exact commit
+        model = utils.resolve_hf_model(user_conf["general"])
+
+        # Replace the Nomad job template
+        nomad_conf_str = nomad_template.safe_substitute(
+            {
+                "JOB_UUID": job_uuid,
+                "NAMESPACE": papiconf.MAIN_CONF["nomad"]["namespaces"][vo],
+                "DATACENTER": user_conf["general"]["datacenter"],
+                "PRIORITY": priority,
+                "OWNER": auth_info["id"],
+                "OWNER_NAME": auth_info["name"],
+                "OWNER_EMAIL": auth_info["email"],
+                "TITLE": user_conf["general"]["title"][:45],
+                "DESCRIPTION": user_conf["general"]["desc"][:1000],
+                "BASE_DOMAIN": base_domain,
+                "HOSTNAME": job_uuid,
+                "DOCKER_IMAGE": user_conf["general"]["docker_image"],
+                "DOCKER_TAG": user_conf["general"]["docker_tag"],
+                "HF_MODEL": model["id"],
+                "HF_REVISION": model["sha"],
+                "HF_TASK": model["task"],
+                "CPU_NUM": user_conf["hardware"]["cpu_num"],
+                "RAM": user_conf["hardware"]["ram"],
+                "DISK": user_conf["hardware"]["disk"],
+                "SHARED_MEMORY": user_conf["hardware"]["ram"] * 10**6 * 0.5,
+                # Limit at 50% of RAM memory, in bytes
+                "GPU_NUM": user_conf["hardware"]["gpu_num"],
+                "GPU_MODELNAME": user_conf["hardware"]["gpu_type"],
+            }
+        )
+
+        # Convert template to Nomad conf
+        nomad_conf = nomad_utils.load_job_conf(nomad_conf_str)
+
+        # If the user didn't provide a datacenter, remove that constraint
+        if not user_conf["general"]["datacenter"]:
+            nomad_conf["Constraints"] = [
+                c
+                for c in nomad_conf["Constraints"]
+                if c["LTarget"] != "${node.datacenter}"
+            ]
 
         tasks = nomad_conf["TaskGroups"][0]["Tasks"]
         usertask = [t for t in tasks if t["Name"] == "main"][0]

@@ -196,6 +196,172 @@ def ai4life_catalog():
     return response.json()
 
 
+@cached(cache=TTLCache(maxsize=1024, ttl=24 * 60 * 60))
+def hf_catalog():
+    """
+    Load the catalogue of Hugging Face models that the HF loader supports.
+
+    It is rebuilt weekly by the loader repository, keyed by model id; each entry
+    has at least "model_id", "sha" (the checked commit) and "task".
+    """
+    url = "https://raw.githubusercontent.com/ai4os/ai4os-hf-loader/refs/heads/main/models/filtered_models.json"
+    response = session.get(url)
+    response.raise_for_status()
+    return response.json()
+
+
+# Tasks the HF loader serves (keep in sync with hfloader/tasks.py of
+# ai4os/ai4os-hf-loader)
+HF_LOADER_TASKS = {
+    "image-classification",
+    "object-detection",
+    "image-segmentation",
+    "text-classification",
+    "token-classification",
+    "fill-mask",
+    "zero-shot-classification",
+    "feature-extraction",
+    "automatic-speech-recognition",
+    "audio-classification",
+}
+
+
+def normalize_hf_model_id(text: str) -> str:
+    """
+    Turn what a user typed or pasted into a Hugging Face model id (owner/name).
+
+    Accepted, besides "owner/name" itself:
+    * a link to the model page, with or without "https://", "www." or the short
+      domain "hf.co", e.g. https://huggingface.co/dslim/bert-base-NER
+    * the same link on the "Files" tab of the main branch (.../tree/main)
+
+    Refused with a clear message: links to datasets or Spaces, links to another
+    branch, tag or commit (the loader always uses the current version and pins
+    its commit), and anything that is not owner/name.
+    """
+    original = text
+    text = (text or "").strip()
+    text = re.split(r"[?#]", text, maxsplit=1)[0]  # drop ?query and #fragment
+    text = re.sub(r"^https?://", "", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"^(www\.)?(huggingface\.co|hf\.co)(/|$)", "", text, flags=re.IGNORECASE
+    )
+    parts = [p for p in text.split("/") if p]
+
+    if parts and parts[0] in ("datasets", "spaces"):
+        kind = "a dataset" if parts[0] == "datasets" else "a Space"
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{original.strip()}' is {kind}, not a model.",
+        )
+
+    # TODO: support choosing a version (branch, tag or commit) of a custom model,
+    # for reproducibility (eg. the exact model used in a paper). The loader already
+    # reads MODEL_REVISION; what is missing here:
+    # * accept the revision from links (.../tree/<rev>) and/or a separate optional
+    #   "Version" field in etc/tools/ai4os-hf-loader/user.yaml (needed for names
+    #   with slashes, eg. refs/pr/3, which links cannot carry reliably),
+    # * in check_hf_model(), query /api/models/{id}/revision/{quote(rev, safe='')}
+    #   so the rules are applied to *that* version, and return its commit SHA,
+    # * a clear error for unknown versions, and tests (tag, branch, commit,
+    #   unknown, old version failing the rules).
+    # Catalogue (dropdown) models stay pinned to the commit the catalogue checked.
+    if len(parts) > 2 and parts[2] in ("tree", "blob", "resolve"):
+        revision = parts[3] if len(parts) > 3 else ""
+        if revision != "main":
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"'{original.strip()}' points to the version '{revision}'. "
+                    "Choosing a version is not supported: the current version "
+                    "is used. Give only owner/name."
+                ),
+            )
+        parts = parts[:2]
+
+    model_id = "/".join(parts)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", model_id):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"'{original.strip()}' is not a Hugging Face model. Give owner/name "
+                "(e.g. dslim/bert-base-NER) or the link to the model page."
+            ),
+        )
+    return model_id
+
+
+def check_hf_model(model_id: str):
+    """
+    Check a Hugging Face model chosen by the user before deploying the HF loader.
+
+    This is a light check with the public Hub API: the model exists and is public,
+    has a supported task, is a `transformers` model, has safetensors weights and
+    needs no custom code. The loader applies its full rules (licence, size,
+    security scans) again before it loads the model.
+
+    Returns {"id", "sha", "task"}, with the commit the model was checked on.
+    """
+    model_id = normalize_hf_model_id(model_id)
+
+    r = session.get(f"https://huggingface.co/api/models/{model_id}", timeout=30)
+    if r.status_code in (401, 403, 404):
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{model_id}' was not found on Hugging Face, or it is private or gated.",
+        )
+    if not r.ok:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Hugging Face could not be reached to check '{model_id}'.",
+        )
+    info = r.json()
+
+    reasons = []
+    if info.get("private") or info.get("gated") or info.get("disabled"):
+        reasons.append("it is not public")
+    if info.get("pipeline_tag") not in HF_LOADER_TASKS:
+        reasons.append(f"its task '{info.get('pipeline_tag')}' is not supported")
+    if info.get("library_name") != "transformers":
+        reasons.append(f"its library is '{info.get('library_name')}', not 'transformers'")
+    tags = info.get("tags") or []
+    if "custom_code" in tags or (info.get("config") or {}).get("auto_map"):
+        reasons.append("it needs custom code")
+    files = [s.get("rfilename", "") for s in info.get("siblings") or []]
+    if not any(f.endswith(".safetensors") for f in files):
+        reasons.append("it has no safetensors weights")
+    if reasons:
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{model_id}' cannot be deployed with this tool: "
+            + "; ".join(reasons)
+            + ".",
+        )
+    return {"id": info["id"], "sha": info["sha"], "task": info["pipeline_tag"]}
+
+
+def resolve_hf_model(general: dict):
+    """
+    Choose the model to deploy with the HF loader, from the "general" section of
+    the user configuration.
+
+    A custom model id, if given, wins over the dropdown and is checked now. A
+    dropdown model comes from the catalogue, where it was already checked.
+    Returns {"id", "sha", "task"}.
+    """
+    custom_id = (general.get("custom_model_id") or "").strip()
+    if custom_id:
+        return check_hf_model(custom_id)
+
+    entry = hf_catalog().get(general.get("model_id") or "")
+    if not entry:
+        raise HTTPException(
+            status_code=400,
+            detail="Choose a model from the list, or give a custom Hugging Face model.",
+        )
+    return {"id": entry["model_id"], "sha": entry["sha"], "task": entry["task"]}
+
+
 @cached(cache=TTLCache(maxsize=1024, ttl=10000 * 60 * 60))
 def gpu_specs():
     # Check if datacenter info file is available

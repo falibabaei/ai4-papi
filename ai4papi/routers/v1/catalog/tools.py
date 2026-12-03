@@ -57,6 +57,7 @@ class ToolsCatalog(Catalog):
         if item_name in [
             "ai4os-federated-server",
             "ai4os-ai4life-loader",
+            "ai4os-hf-loader",
             "ai4os-dev-env",
         ]:
             # Parse docker registry
@@ -88,7 +89,21 @@ class ToolsCatalog(Catalog):
             conf["general"]["model_id"]["options"] = models
             conf["general"]["model_id"]["value"] = models[0]
 
-        if item_name in ["ai4os-dev-env", "ai4os-ai4life-loader"]:
+        if item_name == "ai4os-hf-loader":
+            # Curated Hugging Face models; unlike AI4Life, an empty catalogue
+            # must not break the form (users can still give a custom model)
+            try:
+                models = sorted(utils.hf_catalog().keys())
+            except Exception:  # catalogue not reachable (e.g. repo private)
+                models = []
+            conf["general"]["model_id"]["options"] = models
+            conf["general"]["model_id"]["value"] = models[0] if models else ""
+
+        if item_name in [
+            "ai4os-dev-env",
+            "ai4os-ai4life-loader",
+            "ai4os-hf-loader",
+        ]:
             # Fill with available GPU models in the cluster
             models = nomad_utils.get_gpu_models(vo)
             if models:

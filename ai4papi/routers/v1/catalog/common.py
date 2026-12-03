@@ -110,9 +110,11 @@ class Catalog:
             modules[key] = items
 
         # In the case of the tools repo, make sure to remove any tool that is not yet
-        # supported by PAPI (use the ^ operator to only keep common items)
+        # supported by PAPI. Tools that PAPI supports but that are not yet in the
+        # catalogue are simply absent from `modules` (eg. a new tool whose
+        # tools-catalog PR is not merged yet), so only remove the extra ones.
         if "tool" in self.repo:
-            for tool_name in papiconf.TOOLS.keys() ^ modules.keys():
+            for tool_name in modules.keys() - papiconf.TOOLS.keys():
                 _ = modules.pop(tool_name)
 
         return modules

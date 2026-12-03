@@ -920,6 +920,12 @@ def create_deployment(
                 "HF_MODEL": model["id"],
                 "HF_REVISION": model["sha"],
                 "HF_TASK": model["task"],
+                # docker-storage obscures the password itself before using rclone
+                "RCLONE_CONFIG": user_conf["storage"]["rclone_conf"],
+                "RCLONE_CONFIG_RSHARE_URL": user_conf["storage"]["rclone_url"],
+                "RCLONE_CONFIG_RSHARE_VENDOR": user_conf["storage"]["rclone_vendor"],
+                "RCLONE_CONFIG_RSHARE_USER": user_conf["storage"]["rclone_user"],
+                "RCLONE_CONFIG_RSHARE_PASS": user_conf["storage"]["rclone_password"],
                 "CPU_NUM": user_conf["hardware"]["cpu_num"],
                 "RAM": user_conf["hardware"]["ram"],
                 "DISK": user_conf["hardware"]["disk"],
@@ -952,6 +958,13 @@ def create_deployment(
             # If gpu_type not provided, remove constraint to GPU model
             if not user_conf["hardware"]["gpu_type"]:
                 usertask["Resources"]["Devices"][0]["Constraints"] = None
+
+        # Without storage credentials, do not mount storage: the Hugging Face
+        # cache (HF_HOME=/storage/hf-cache) then stays on the deployment's disk
+        if not utils.hf_storage_is_configured(user_conf["storage"]):
+            tasks[:] = [
+                t for t in tasks if t["Name"] not in ["storage_mount", "storage_cleanup"]
+            ]
 
     # Add affinity for greener nodes
     nomad_conf = green_director.add_green_affinities(

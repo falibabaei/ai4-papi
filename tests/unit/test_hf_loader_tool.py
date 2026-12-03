@@ -64,6 +64,11 @@ def test_nomad_job_template():
         "SHARED_MEMORY": 4e9,
         "GPU_NUM": 0,
         "GPU_MODELNAME": "",
+        "RCLONE_CONFIG": "/srv/.rclone/rclone.conf",
+        "RCLONE_CONFIG_RSHARE_URL": "https://share.cloud.ai4eosc.eu/remote.php/dav/files/u",
+        "RCLONE_CONFIG_RSHARE_VENDOR": "nextcloud",
+        "RCLONE_CONFIG_RSHARE_USER": "u",
+        "RCLONE_CONFIG_RSHARE_PASS": "secret",
     }
     job = papiconf.TOOLS[TOOL]["nomad"].safe_substitute(values)
     body = job.split("*/", 1)[1]  # skip the explanatory comment
@@ -325,3 +330,44 @@ def test_pasted_link_is_checked_as_its_model_id(hub):
     assert model["id"] == "dslim/bert-base-NER"
     assert calls == ["https://huggingface.co/api/models/dslim/bert-base-NER"]
 
+
+
+# --- models kept on the user's storage ------------------------------------------
+def test_job_puts_the_hf_cache_on_the_storage():
+    job = papiconf.TOOLS[TOOL]["nomad"].template
+    assert 'task "storage_mount"' in job and 'task "storage_cleanup"' in job
+    assert 'HF_HOME        = "/storage/hf-cache"' in job
+    main = job.split('task "main"', 1)[1]
+    assert '"/nomad-storage/${JOB_UUID}:/storage:shared"' in main
+
+
+def test_form_has_the_storage_section():
+    storage = papiconf.TOOLS[TOOL]["user"]["values"]["storage"]
+    assert set(storage) == {
+        "rclone_conf",
+        "rclone_url",
+        "rclone_vendor",
+        "rclone_user",
+        "rclone_password",
+    }
+    # empty by default: storage is optional
+    assert not utils.hf_storage_is_configured(storage)
+
+
+@pytest.mark.parametrize(
+    "url, user, password, configured",
+    [
+        ("https://share.cloud.ai4eosc.eu/remote.php/dav/files/u", "u", "p", True),
+        ("https://share.cloud.ai4eosc.eu/remote.php/dav/files/u", "u", "", False),
+        ("", "u", "p", False),
+    ],
+)
+def test_storage_is_mounted_only_with_all_credentials(url, user, password, configured):
+    storage = {
+        "rclone_conf": "/srv/.rclone/rclone.conf",
+        "rclone_url": url,
+        "rclone_vendor": "nextcloud",
+        "rclone_user": user,
+        "rclone_password": password,
+    }
+    assert utils.hf_storage_is_configured(storage) is configured

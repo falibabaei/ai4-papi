@@ -340,6 +340,14 @@ def check_hf_model(model_id: str):
     return {"id": info["id"], "sha": info["sha"], "task": info["pipeline_tag"]}
 
 
+def hf_storage_is_configured(storage: dict) -> bool:
+    """
+    Tell if the user filled in all the storage (rclone) fields of the HF loader
+    form. Only then is their storage mounted, and the downloaded models kept there.
+    """
+    return all(v for k, v in storage.items() if k.startswith("rclone"))
+
+
 def resolve_hf_model(general: dict):
     """
     Choose the model to deploy with the HF loader, from the "general" section of

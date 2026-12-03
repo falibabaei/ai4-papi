@@ -144,6 +144,42 @@ job "tool-hfloader-${JOB_UUID}" {
       size = ${DISK}
     }
 
+    task "storage_mount" {
+      // Running task in charge of mounting storage
+
+      lifecycle {
+        hook    = "prestart"
+        sidecar = true
+      }
+
+      driver = "docker"
+
+      config {
+        force_pull = true
+        image      = "ai4os/docker-storage:latest"
+        privileged = true
+        volumes    = [
+          "/nomad-storage/${JOB_UUID}:/storage:shared",
+        ]
+      }
+
+      env {
+        RCLONE_CONFIG               = "${RCLONE_CONFIG}"
+        RCLONE_CONFIG_RSHARE_TYPE   = "webdav"
+        RCLONE_CONFIG_RSHARE_URL    = "${RCLONE_CONFIG_RSHARE_URL}"
+        RCLONE_CONFIG_RSHARE_VENDOR = "${RCLONE_CONFIG_RSHARE_VENDOR}"
+        RCLONE_CONFIG_RSHARE_USER   = "${RCLONE_CONFIG_RSHARE_USER}"
+        RCLONE_CONFIG_RSHARE_PASS   = "${RCLONE_CONFIG_RSHARE_PASS}"
+        REMOTE_PATH                 = "rshare:/"
+        LOCAL_PATH                  = "/storage"
+      }
+
+      resources {
+        cpu    = 50        # minimum number of CPU MHz is 2
+        memory = 2000
+      }
+    }
+
     task "main" {
 
       driver = "docker"
@@ -156,6 +192,9 @@ job "tool-hfloader-${JOB_UUID}" {
         ports      = ["api", "ui"]
         shm_size   = ${SHARED_MEMORY}
         memory_hard_limit = ${RAM}
+        volumes    = [
+          "/nomad-storage/${JOB_UUID}:/storage:shared",
+        ]
         storage_opt = {
           size = "${DISK}M"
         }
@@ -166,7 +205,10 @@ job "tool-hfloader-${JOB_UUID}" {
         MODEL_NAME     = "${HF_MODEL}"     # Hugging Face model id
         MODEL_REVISION = "${HF_REVISION}"  # commit SHA, pins the exact files
         HF_TASK        = "${HF_TASK}"      # task the model was checked for
-        HF_HOME        = "/srv/hf-cache"   # download folder (ephemeral disk)
+        # Hugging Face download cache on the user's storage (Nextcloud), so a model
+        # is downloaded once and reused by later deployments. Without storage,
+        # the folder is created on the deployment's own (ephemeral) disk.
+        HF_HOME        = "/storage/hf-cache"
       }
 
       resources {
@@ -185,6 +227,22 @@ job "tool-hfloader-${JOB_UUID}" {
           }
 
         }
+      }
+    }
+
+    task "storage_cleanup" {
+      // Unmount empty storage folder and delete it from host
+
+      lifecycle {
+        hook = "poststop"
+      }
+
+      driver = "raw_exec"
+
+      config {
+        command = "/bin/bash"
+        args = ["-c", "sudo umount /nomad-storage/${JOB_UUID} && sudo rmdir /nomad-storage/${JOB_UUID}" ]
+
       }
     }
 

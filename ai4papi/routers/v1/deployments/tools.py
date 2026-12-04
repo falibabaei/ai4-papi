@@ -17,6 +17,7 @@ from ai4papi.wattnet import green_director
 import ai4papi.conf as papiconf
 import ai4papi.nomad_utils as nomad_utils
 from ai4papi.routers.v1.catalog.tools import Tools as Tools_catalog
+from ai4papi.routers.v1.catalog.tools import get_scilifelab_apps
 from ai4papi.routers.v1 import secrets as ai4secrets
 from ai4papi.routers.v1 import deployments as ai4_deployments
 from ai4papi.routers.v1.llm import keys as litellm
@@ -175,6 +176,9 @@ def get_deployment(
 
     if tool_id == "ai4os-ai4life-loader":
         job["main_endpoint"] = "ui"  # instead of deepaas
+
+    if tool_id == "ai4os-scilifelab-serve":
+        job["main_endpoint"] = "ui"
 
     if tool_id == "ai4os-nvflare":
         # Remove useless endpoints (they are not meant to be opened by the user directly)
@@ -871,6 +875,63 @@ def create_deployment(
                 "DOCKER_IMAGE": user_conf["general"]["docker_image"],
                 "DOCKER_TAG": user_conf["general"]["docker_tag"],
                 "AI4LIFE_MODEL": user_conf["general"]["model_id"],
+                "CPU_NUM": user_conf["hardware"]["cpu_num"],
+                "RAM": user_conf["hardware"]["ram"],
+                "DISK": user_conf["hardware"]["disk"],
+                "SHARED_MEMORY": user_conf["hardware"]["ram"] * 10**6 * 0.5,
+                # Limit at 50% of RAM memory, in bytes
+                "GPU_NUM": user_conf["hardware"]["gpu_num"],
+                "GPU_MODELNAME": user_conf["hardware"]["gpu_type"],
+            }
+        )
+
+        # Convert template to Nomad conf
+        nomad_conf = nomad_utils.load_job_conf(nomad_conf_str)
+
+        tasks = nomad_conf["TaskGroups"][0]["Tasks"]
+        usertask = [t for t in tasks if t["Name"] == "main"][0]
+
+        # Modify the GPU section
+        if user_conf["hardware"]["gpu_num"] <= 0:
+            # Delete GPU section in CPU deployments
+            usertask["Resources"]["Devices"] = None
+        elif not user_conf["hardware"]["gpu_type"]:
+            # If gpu_type not provided, remove constraint to GPU model
+            usertask["Resources"]["Devices"][0]["Constraints"] = None
+
+    # Deploy a SciLifeLab Serve app
+    elif tool_name == "ai4os-scilifelab-serve":
+        # Image, port and subpath come from the Serve catalog, never from the user
+        app_id = user_conf["general"]["app_id"]
+        app = get_scilifelab_apps().get(app_id)
+        if app is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{app_id} is not an available SciLifeLab Serve app.",
+            )
+        if app["docker_tag"]:
+            docker_ref = f"{app['docker_image']}:{app['docker_tag']}"
+        else:  # image pinned by digest
+            docker_ref = app["docker_image"]
+
+        # Replace the Nomad job template
+        nomad_conf_str = nomad_template.safe_substitute(
+            {
+                "JOB_UUID": job_uuid,
+                "NAMESPACE": papiconf.MAIN_CONF["nomad"]["namespaces"][vo],
+                "PRIORITY": priority,
+                "OWNER": auth_info["id"],
+                "OWNER_NAME": auth_info["name"],
+                "OWNER_EMAIL": auth_info["email"],
+                "TITLE": user_conf["general"]["title"][:45],
+                "DESCRIPTION": user_conf["general"]["desc"][:1000],
+                "BASE_DOMAIN": base_domain,
+                "HOSTNAME": job_uuid,
+                "SERVE_APP": app["id"],
+                "SERVE_DOI": app["doi"],
+                "DOCKER_REF": docker_ref,
+                "APP_PORT": app["port"],
+                "APP_SUBPATH": app["subpath"],
                 "CPU_NUM": user_conf["hardware"]["cpu_num"],
                 "RAM": user_conf["hardware"]["ram"],
                 "DISK": user_conf["hardware"]["disk"],

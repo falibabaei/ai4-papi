@@ -145,6 +145,14 @@ def get_deployment(
         if label == "deepaas":
             label = "api"
 
+        # Some apps start on a subpath (eg. SciLifeLab Serve apps on /redoc)
+        subpath = next(
+            (t.split("=", 1)[1] for t in s["Tags"] if t.startswith("papi.subpath=")),
+            "",
+        )
+        if url != "missing-endpoint" and subpath.startswith("/"):
+            url += subpath
+
         info["endpoints"][label] = f"https://{url}"
 
     # Add '/ui' to deepaas endpoint

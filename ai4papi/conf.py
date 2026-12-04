@@ -120,6 +120,7 @@ tools_nomad2id = {
     "nvflare": "ai4os-nvflare",
     "llm": "ai4os-llm",
     "ai4life": "ai4os-ai4life-loader",
+    "scilifelab": "ai4os-scilifelab-serve",
     "devenv": "ai4os-dev-env",
     "fedserver-simulation": "arena-simulation-fedllm",
     "fedserver-llm": "arena-fl-server-llm",

@@ -1,0 +1,68 @@
+---
+# User customizable configuration to make a deployment in Nomad.
+# Additional non-customizable values (eg. ports) are hardcoded in `nomad.hcl`.
+
+# All conf parameters follow the same structure:
+# varname:
+#  name: name of the parameter to be displayed to end user (mandatory)
+#  value: (default) value of the parameter (mandatory)
+#  options: restricted set of values that the parameter can take (optional)
+#  description: some comments on the parameter to be displayed to the end user (optional)
+
+# Apps come from SciLifeLab Serve (https://serve.scilifelab.se). Each app has its own
+# Docker image and port, which PAPI reads from the Serve catalog at deployment time
+# (see `ai4papi/scilifelab_serve.py`). This is why there is no `docker_image` /
+# `docker_tag` field here: users choose an app, never an image.
+
+# Defaults follow SciLifeLab Serve: each app gets 2 vCPU and 4 GB RAM, and up to
+# 12 vCPU, 48 GB RAM and 1 GPU on request.
+
+general:
+  title:
+    name: Deployment title
+    value: ''
+    description: Provide short title for this deployment (less than 45 characters). Useful when you have lots of different active deployments.
+
+  desc:
+    name: Deployment description
+    value: ''
+    description: Provide some additional extended information about this deployment.
+
+  app_id:
+    name: SciLifeLab Serve app
+    value: ''
+    description: App or model published on SciLifeLab Serve. The Docker image and port are taken from its Serve record (DOI).
+    options: []
+
+  datacenter:
+    name: Datacenter
+    value: ''
+    options: ['']
+    description: Sometimes, due to ISO or privacy compliance, you are required to deploy on a particular datacenter. This option allows to force your deployment to land on a specific datacenter.
+
+hardware:
+  cpu_num:
+    name: Number of CPUs
+    value: 2
+    range: [1, 12]
+
+  gpu_num:
+    name: Number of GPUs
+    value: 0
+    range: [0, 1]
+
+  gpu_type:
+    name: GPU model
+    value: ''
+    options: ['']
+    description: Fill this field only if you have a *hard* requirement for a given kind of GPU model.
+
+  ram:
+    name: RAM memory (in MB)
+    value: 4000
+    range: [2000, 40000]
+
+  disk:
+    name: Disk memory (in MB)
+    value: 10000
+    range: [1000, 50000]

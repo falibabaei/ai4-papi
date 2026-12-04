@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.security import HTTPBearer
 import natsort
 
-from ai4papi import quotas, utils, nomad_utils
+from ai4papi import quotas, utils, nomad_utils, scilifelab_serve
 import ai4papi.conf as papiconf
 from .common import Catalog, retrieve_docker_tags, fmt_map
 import ai4papi.routers.v1.stats.deployments as stats_router
@@ -88,7 +88,16 @@ class ToolsCatalog(Catalog):
             conf["general"]["model_id"]["options"] = models
             conf["general"]["model_id"]["value"] = models[0]
 
-        if item_name in ["ai4os-dev-env", "ai4os-ai4life-loader"]:
+        if item_name == "ai4os-scilifelab-serve":
+            apps = list(get_scilifelab_apps().keys())
+            conf["general"]["app_id"]["options"] = apps
+            conf["general"]["app_id"]["value"] = apps[0] if apps else ""
+
+        if item_name in [
+            "ai4os-dev-env",
+            "ai4os-ai4life-loader",
+            "ai4os-scilifelab-serve",
+        ]:
             # Fill with available GPU models in the cluster
             models = nomad_utils.get_gpu_models(vo)
             if models:
@@ -103,6 +112,21 @@ class ToolsCatalog(Catalog):
 
 
 Tools = ToolsCatalog()
+
+
+def get_scilifelab_apps():
+    """
+    Apps and models from SciLifeLab Serve that can be deployed with the
+    `ai4os-scilifelab-serve` tool, with their Docker image, port, DOI and source code.
+    """
+    try:
+        return scilifelab_serve.get_catalog()
+    except Exception as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not retrieve the SciLifeLab Serve catalog: {e}",
+        )
+
 
 router = APIRouter(
     prefix="/tools",
@@ -128,6 +152,11 @@ router.add_api_route(
 router.add_api_route(
     "/{item_name}/config",
     Tools.get_config,
+    methods=["GET"],
+)
+router.add_api_route(
+    "/ai4os-scilifelab-serve/apps",
+    get_scilifelab_apps,
     methods=["GET"],
 )
 router.add_api_route(

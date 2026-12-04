@@ -110,7 +110,7 @@ class Catalog:
         # supported by PAPI (use the ^ operator to only keep common items)
         if "tool" in self.repo:
             for tool_name in papiconf.TOOLS.keys() ^ modules.keys():
-                _ = modules.pop(tool_name)
+                _ = modules.pop(tool_name, None)
 
         return modules
 

@@ -144,6 +144,20 @@ def test_parse_datacite_record():
     assert rec["publications"] == ["10.1093/bioinformatics/btae416"]
 
 
+def test_serve_id_from_list_endpoint():
+    # The DataCite list endpoint names the field `identifiers`, not
+    # `alternateIdentifiers`
+    r = datacite_record("abc", 1919)
+    r["attributes"]["identifiers"] = [
+        {
+            "identifier": i["alternateIdentifier"],
+            "identifierType": i["alternateIdentifierType"],
+        }
+        for i in r["attributes"].pop("alternateIdentifiers")
+    ]
+    assert serve.parse_datacite_record(r)["serve_id"] == 1919
+
+
 def test_record_without_serve_id_is_ignored():
     r = datacite_record("abc", 1)
     r["attributes"]["alternateIdentifiers"] = []

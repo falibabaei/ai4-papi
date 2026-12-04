@@ -13,7 +13,8 @@ Where that information lives:
   description with the image, the port and the volume settings:
   "URL of latest version deployment: ...; Docker image: ...; Docker image port: 8080;
   Mounted volume: False; Volume mount path: None; App source code URL: ...;"
-  The alternateIdentifier `scilifelab-serve:<id>` is the Serve app id.
+  The alternateIdentifier `scilifelab-serve:<id>` is the Serve app id (called
+  `identifiers` in the DataCite list endpoint).
 
 We join both sources on the Serve app id and keep only the apps we can run as they are.
 
@@ -108,8 +109,13 @@ def split_image(ref: str) -> dict | None:
 
 
 def _serve_id(attributes: dict) -> int | None:
-    for alt in attributes.get("alternateIdentifiers") or []:
-        value = str(alt.get("alternateIdentifier", ""))
+    # Single DOI responses use `alternateIdentifiers`, while the DOI list endpoint
+    # (`/dois?client-id=...`) puts the same values in `identifiers`
+    candidates = [
+        a.get("alternateIdentifier", "")
+        for a in attributes.get("alternateIdentifiers") or []
+    ] + [i.get("identifier", "") for i in attributes.get("identifiers") or []]
+    for value in map(str, candidates):
         if value.startswith("scilifelab-serve:"):
             try:
                 return int(value.split(":", 1)[1])

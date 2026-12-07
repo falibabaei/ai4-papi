@@ -50,7 +50,7 @@ general:
   custom_model_id:
     name: Custom Hugging Face model (advanced)
     value: ''
-    description: Any other public Hugging Face model, written as owner/name (e.g. dslim/bert-base-NER) or as the link to its page (https://huggingface.co/dslim/bert-base-NER). If set, it is used instead of the model above. It is checked before deployment (supported task, transformers model, safetensors weights, no custom code).
+    description: Any other public Hugging Face model, written as owner/name (e.g. dslim/bert-base-NER) or as the link to its page (https://huggingface.co/dslim/bert-base-NER). If set, it is used instead of the model above. It is checked before deployment (transformers, timm or sentence-transformers model, supported task, safetensors weights, no custom code).
 
   datacenter:
     name: Datacenter

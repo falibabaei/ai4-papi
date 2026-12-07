@@ -133,7 +133,7 @@ def test_ineligible_custom_model_lists_all_reasons(hub):
             "id": "a/b",
             "gated": "auto",
             "pipeline_tag": "text-generation",
-            "library_name": "timm",
+            "library_name": "keras",
             "tags": ["custom_code"],
             "siblings": [{"rfilename": "pytorch_model.bin"}],
         },
@@ -141,8 +141,43 @@ def test_ineligible_custom_model_lists_all_reasons(hub):
     with pytest.raises(HTTPException) as err:
         utils.check_hf_model("a/b")
     assert err.value.status_code == 400
-    for reason in ("not public", "text-generation", "timm", "custom code", "safetensors"):
+    for reason in ("not public", "text-generation", "keras", "custom code", "safetensors"):
         assert reason in err.value.detail
+
+
+@pytest.mark.parametrize(
+    "library, task",
+    [
+        ("timm", "image-classification"),
+        ("sentence-transformers", "sentence-similarity"),
+        ("sentence-transformers", "feature-extraction"),
+        ("transformers", "zero-shot-image-classification"),
+        ("transformers", "depth-estimation"),
+    ],
+)
+def test_other_libraries_and_new_tasks(hub, library, task):
+    answers, _ = hub
+    answers["a/b"] = FakeResponse(
+        200, {**GOOD, "id": "a/b", "library_name": library, "pipeline_tag": task}
+    )
+    assert utils.check_hf_model("a/b")["task"] == task
+
+
+@pytest.mark.parametrize(
+    "library, task",
+    [
+        ("timm", "text-classification"),
+        ("transformers", "sentence-similarity"),
+    ],
+)
+def test_task_must_be_served_for_the_library(hub, library, task):
+    answers, _ = hub
+    answers["a/b"] = FakeResponse(
+        200, {**GOOD, "id": "a/b", "library_name": library, "pipeline_tag": task}
+    )
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model("a/b")
+    assert f"not supported for '{library}' models" in err.value.detail
 
 
 @pytest.mark.parametrize("status, expected", [(404, 400), (401, 400), (503, 502)])
@@ -170,6 +205,7 @@ def test_malformed_ids_never_reach_the_hub(hub, bad):
         ("google/vit-base-patch16-224", True),
         ("distilbert/distilbert-base-uncased-finetuned-sst-2-english", True),
         ("openai/whisper-tiny", True),
+        ("sentence-transformers/all-MiniLM-L6-v2", True),  # sentence-similarity
         ("microsoft/phi-2", False),  # text generation: not served by this tool
     ],
 )

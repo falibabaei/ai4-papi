@@ -210,20 +210,32 @@ def hf_catalog():
     return response.json()
 
 
-# Tasks the HF loader serves (keep in sync with hfloader/tasks.py of
-# ai4os/ai4os-hf-loader)
-HF_LOADER_TASKS = {
-    "image-classification",
-    "object-detection",
-    "image-segmentation",
-    "text-classification",
-    "token-classification",
-    "fill-mask",
-    "zero-shot-classification",
-    "feature-extraction",
-    "automatic-speech-recognition",
-    "audio-classification",
+# Libraries the HF loader can load, and the tasks it serves for each (keep in
+# sync with hfloader/backends.py and hfloader/tasks.py of ai4os/ai4os-hf-loader)
+HF_LOADER_LIBRARIES = {
+    "transformers": {
+        "image-classification",
+        "object-detection",
+        "image-segmentation",
+        "zero-shot-image-classification",
+        "zero-shot-object-detection",
+        "depth-estimation",
+        "image-feature-extraction",
+        "text-classification",
+        "token-classification",
+        "fill-mask",
+        "zero-shot-classification",
+        "feature-extraction",
+        "automatic-speech-recognition",
+        "audio-classification",
+        "zero-shot-audio-classification",
+    },
+    "timm": {"image-classification"},
+    "sentence-transformers": {"sentence-similarity", "feature-extraction"},
 }
+
+# Every task the HF loader serves, with any library
+HF_LOADER_TASKS = set().union(*HF_LOADER_LIBRARIES.values())
 
 
 def normalize_hf_model_id(text: str) -> str:
@@ -296,8 +308,9 @@ def check_hf_model(model_id: str):
     Check a Hugging Face model chosen by the user before deploying the HF loader.
 
     This is a light check with the public Hub API: the model exists and is public,
-    has a supported task, is a `transformers` model, has safetensors weights and
-    needs no custom code. The loader applies its full rules (licence, size,
+    is made with a library the loader supports (`transformers`, `timm`,
+    `sentence-transformers`), has a task the loader serves for that library, has
+    safetensors weights and needs no custom code. The loader applies its full rules (licence, size,
     security scans) again before it loads the model.
 
     Returns {"id", "sha", "task"}, with the commit the model was checked on.
@@ -320,10 +333,17 @@ def check_hf_model(model_id: str):
     reasons = []
     if info.get("private") or info.get("gated") or info.get("disabled"):
         reasons.append("it is not public")
-    if info.get("pipeline_tag") not in HF_LOADER_TASKS:
-        reasons.append(f"its task '{info.get('pipeline_tag')}' is not supported")
-    if info.get("library_name") != "transformers":
-        reasons.append(f"its library is '{info.get('library_name')}', not 'transformers'")
+    task, library = info.get("pipeline_tag"), info.get("library_name")
+    if library not in HF_LOADER_LIBRARIES:
+        reasons.append(
+            f"its library is '{library}' (supported: "
+            + ", ".join(HF_LOADER_LIBRARIES)
+            + ")"
+        )
+    if task not in HF_LOADER_TASKS:
+        reasons.append(f"its task '{task}' is not supported")
+    elif library in HF_LOADER_LIBRARIES and task not in HF_LOADER_LIBRARIES[library]:
+        reasons.append(f"its task '{task}' is not supported for '{library}' models")
     tags = info.get("tags") or []
     if "custom_code" in tags or (info.get("config") or {}).get("auto_map"):
         reasons.append("it needs custom code")

@@ -52,6 +52,11 @@ general:
     value: ''
     description: Any other public Hugging Face model, written as owner/name (e.g. dslim/bert-base-NER) or as the link to its page (https://huggingface.co/dslim/bert-base-NER). If set, it is used instead of the model above. It is checked before deployment (transformers, timm or sentence-transformers model, supported task, safetensors weights, no custom code).
 
+  custom_model_revision:
+    name: Version of the custom model (optional)
+    value: ''
+    description: A version of the custom model above, for reproducibility (e.g. the exact version used in a paper). A branch (main), a tag (v1.0), a pull request (refs/pr/3) or a commit hash. A link to a version (https://huggingface.co/owner/name/tree/v1.0) works too. Empty means the current version. The version you choose is the one that is checked and deployed.
+
   datacenter:
     name: Datacenter
     value: ''

@@ -34,6 +34,7 @@ def test_form_fields():
     assert general["docker_image"] == "ai4oshub/ai4os-hf-loader"
     assert general["model_id"] == ""
     assert general["custom_model_id"] == ""
+    assert general["custom_model_revision"] == ""
     hardware = papiconf.TOOLS[TOOL]["user"]["values"]["hardware"]
     assert {"cpu_num", "gpu_num", "gpu_type", "ram", "disk"} <= set(hardware)
 
@@ -329,6 +330,7 @@ def test_no_model_chosen(hub, catalogue):
         "https://huggingface.co/dslim/bert-base-NER#model-description",
         "https://huggingface.co/dslim/bert-base-NER/tree/main",
         "https://huggingface.co/dslim/bert-base-NER/blob/main/config.json",
+        "https://huggingface.co/dslim/bert-base-NER/tree/",
     ],
 )
 def test_links_and_ids_are_accepted(typed):
@@ -336,12 +338,25 @@ def test_links_and_ids_are_accepted(typed):
 
 
 @pytest.mark.parametrize(
+    "typed, revision",
+    [
+        ("dslim/bert-base-NER", None),
+        ("https://huggingface.co/dslim/bert-base-NER/tree/v1.0", "v1.0"),
+        ("https://huggingface.co/dslim/bert-base-NER/tree/refs%2Fpr%2F3", "refs/pr/3"),
+        ("https://huggingface.co/dslim/bert-base-NER/blob/v2/config.json", "v2"),
+        ("https://huggingface.co/dslim/bert-base-NER/resolve/main/x.json", "main"),
+        ("https://huggingface.co/dslim/bert-base-NER/commit/abc123", "abc123"),
+    ],
+)
+def test_versions_in_links(typed, revision):
+    assert utils.parse_hf_model_ref(typed) == ("dslim/bert-base-NER", revision)
+
+
+@pytest.mark.parametrize(
     "typed, message",
     [
         ("https://huggingface.co/datasets/stanfordnlp/imdb", "is a dataset"),
         ("https://huggingface.co/spaces/gradio/hello_world", "is a Space"),
-        ("https://huggingface.co/dslim/bert-base-NER/tree/v1.0", "version 'v1.0'"),
-        ("https://huggingface.co/dslim/bert-base-NER/tree/", "version ''"),
         ("https://huggingface.co/gpt2", "not a Hugging Face model"),
         ("https://example.org/dslim/bert-base-NER", "not a Hugging Face model"),
         ("https://huggingface.co/", "not a Hugging Face model"),
@@ -361,3 +376,95 @@ def test_pasted_link_is_checked_as_its_model_id(hub):
     assert model["id"] == "dslim/bert-base-NER"
     assert calls == ["https://huggingface.co/api/models/dslim/bert-base-NER"]
 
+
+
+# --- choosing a version of a custom model ---------------------------------------
+NER_V1 = {**NER, "sha": "1111111111111111111111111111111111111111"}
+
+
+def test_version_is_checked_and_pinned(hub):
+    answers, calls = hub
+    answers["dslim/bert-base-NER/revision/v1.0"] = FakeResponse(200, NER_V1)
+    model = utils.check_hf_model("dslim/bert-base-NER", " v1.0 ")
+    assert model["sha"] == NER_V1["sha"]  # the commit of that version
+    assert calls == [
+        "https://huggingface.co/api/models/dslim/bert-base-NER/revision/v1.0"
+    ]
+
+
+def test_version_from_a_link(hub):
+    answers, calls = hub
+    answers["dslim/bert-base-NER/revision/refs%2Fpr%2F3"] = FakeResponse(200, NER_V1)
+    link = "https://huggingface.co/dslim/bert-base-NER/tree/refs%2Fpr%2F3"
+    assert utils.check_hf_model(link)["sha"] == NER_V1["sha"]
+    assert calls[0].endswith("/revision/refs%2Fpr%2F3")  # "/" stays encoded
+
+
+def test_same_version_in_link_and_field(hub):
+    answers, _ = hub
+    answers["dslim/bert-base-NER/revision/v1.0"] = FakeResponse(200, NER_V1)
+    link = "https://huggingface.co/dslim/bert-base-NER/tree/v1.0"
+    assert utils.check_hf_model(link, "v1.0")["sha"] == NER_V1["sha"]
+
+
+def test_different_versions_in_link_and_field(hub):
+    _, calls = hub
+    link = "https://huggingface.co/dslim/bert-base-NER/tree/v1.0"
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model(link, "v2.0")
+    assert "'v1.0'" in err.value.detail and "'v2.0'" in err.value.detail
+    assert calls == []
+
+
+def test_unknown_version(hub):
+    answers, _ = hub
+    answers["dslim/bert-base-NER/revision/v9"] = FakeResponse(404)
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model("dslim/bert-base-NER", "v9")
+    assert err.value.status_code == 400
+    assert "version 'v9'" in err.value.detail
+
+
+def test_old_version_failing_the_rules_is_refused(hub):
+    answers, _ = hub
+    answers["dslim/bert-base-NER/revision/v0.1"] = FakeResponse(
+        200, {**NER, "siblings": [{"rfilename": "pytorch_model.bin"}]}
+    )
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model("dslim/bert-base-NER", "v0.1")
+    assert "version 'v0.1'" in err.value.detail
+    assert "safetensors" in err.value.detail
+
+
+@pytest.mark.parametrize("bad", ["../main", "v1 0", "a" * 256, "refs/../x", "-x?"])
+def test_invalid_versions_never_reach_the_hub(hub, bad):
+    _, calls = hub
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model("dslim/bert-base-NER", bad)
+    assert "not a valid version" in err.value.detail
+    assert calls == []
+
+
+def test_resolve_uses_the_version(hub, catalogue):
+    answers, _ = hub
+    answers["dslim/bert-base-NER/revision/v1.0"] = FakeResponse(200, NER_V1)
+    model = utils.resolve_hf_model(
+        {
+            "model_id": "",
+            "custom_model_id": "dslim/bert-base-NER",
+            "custom_model_revision": "v1.0",
+        }
+    )
+    assert model["sha"] == NER_V1["sha"]
+
+
+def test_version_without_custom_model_is_refused(hub, catalogue):
+    with pytest.raises(HTTPException) as err:
+        utils.resolve_hf_model(
+            {
+                "model_id": "google/vit-base-patch16-224",
+                "custom_model_id": "",
+                "custom_model_revision": "v1.0",
+            }
+        )
+    assert "custom model" in err.value.detail

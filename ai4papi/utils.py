@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import os
 import re
+from urllib.parse import quote, unquote
 
 from cachetools import cached, TTLCache, LRUCache
 from fastapi import HTTPException
@@ -229,6 +230,12 @@ HF_LOADER_LIBRARIES = {
         "automatic-speech-recognition",
         "audio-classification",
         "zero-shot-audio-classification",
+        "table-question-answering",
+        "document-question-answering",
+        "image-text-to-text",
+        "mask-generation",
+        "text-to-audio",
+        "video-classification",
     },
     "timm": {"image-classification"},
     "sentence-transformers": {"sentence-similarity", "feature-extraction"},
@@ -238,18 +245,23 @@ HF_LOADER_LIBRARIES = {
 HF_LOADER_TASKS = set().union(*HF_LOADER_LIBRARIES.values())
 
 
-def normalize_hf_model_id(text: str) -> str:
+# A version: a branch, a tag ("v1.0"), a pull request ("refs/pr/3") or a commit
+_HF_REVISION_RE = re.compile(r"[\w.-]+(/[\w.-]+)*")
+
+
+def parse_hf_model_ref(text: str):
     """
-    Turn what a user typed or pasted into a Hugging Face model id (owner/name).
+    Turn what a user typed or pasted into (model id, version or None).
 
     Accepted, besides "owner/name" itself:
     * a link to the model page, with or without "https://", "www." or the short
       domain "hf.co", e.g. https://huggingface.co/dslim/bert-base-NER
-    * the same link on the "Files" tab of the main branch (.../tree/main)
+    * a link to one version of it: the "Files" tab of a branch, tag or commit
+      (.../tree/v1.0, .../tree/refs%2Fpr%2F3), a file in it (.../blob/v1.0/...,
+      .../resolve/v1.0/...) or a commit page (.../commit/<sha>)
 
-    Refused with a clear message: links to datasets or Spaces, links to another
-    branch, tag or commit (the loader always uses the current version and pins
-    its commit), and anything that is not owner/name.
+    Refused with a clear message: links to datasets or Spaces, and anything that
+    is not owner/name.
     """
     original = text
     text = (text or "").strip()
@@ -267,28 +279,10 @@ def normalize_hf_model_id(text: str) -> str:
             detail=f"'{original.strip()}' is {kind}, not a model.",
         )
 
-    # TODO: support choosing a version (branch, tag or commit) of a custom model,
-    # for reproducibility (eg. the exact model used in a paper). The loader already
-    # reads MODEL_REVISION; what is missing here:
-    # * accept the revision from links (.../tree/<rev>) and/or a separate optional
-    #   "Version" field in etc/tools/ai4os-hf-loader/user.yaml (needed for names
-    #   with slashes, eg. refs/pr/3, which links cannot carry reliably),
-    # * in check_hf_model(), query /api/models/{id}/revision/{quote(rev, safe='')}
-    #   so the rules are applied to *that* version, and return its commit SHA,
-    # * a clear error for unknown versions, and tests (tag, branch, commit,
-    #   unknown, old version failing the rules).
-    # Catalogue (dropdown) models stay pinned to the commit the catalogue checked.
-    if len(parts) > 2 and parts[2] in ("tree", "blob", "resolve"):
-        revision = parts[3] if len(parts) > 3 else ""
-        if revision != "main":
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"'{original.strip()}' points to the version '{revision}'. "
-                    "Choosing a version is not supported: the current version "
-                    "is used. Give only owner/name."
-                ),
-            )
+    revision = None
+    if len(parts) > 2 and parts[2] in ("tree", "blob", "resolve", "commit"):
+        # Links encode the "/" of a version name as %2F (refs%2Fpr%2F3)
+        revision = unquote(parts[3]) if len(parts) > 3 else None
         parts = parts[:2]
 
     model_id = "/".join(parts)
@@ -300,12 +294,40 @@ def normalize_hf_model_id(text: str) -> str:
                 "(e.g. dslim/bert-base-NER) or the link to the model page."
             ),
         )
-    return model_id
+    return model_id, revision
 
 
-def check_hf_model(model_id: str):
+def normalize_hf_model_id(text: str) -> str:
+    """The model id (owner/name) of what a user typed or pasted."""
+    return parse_hf_model_ref(text)[0]
+
+
+def _check_hf_revision(revision: str) -> str:
+    revision = revision.strip()
+    if (
+        len(revision) > 255
+        or ".." in revision
+        or not _HF_REVISION_RE.fullmatch(revision)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"'{revision}' is not a valid version. Give a branch, a tag "
+                "(e.g. v1.0), a pull request (refs/pr/3) or a commit hash."
+            ),
+        )
+    return revision
+
+
+def check_hf_model(model_id: str, revision: str | None = None):
     """
     Check a Hugging Face model chosen by the user before deploying the HF loader.
+
+    `revision` is an optional version: a branch, a tag, a pull request
+    (refs/pr/3) or a commit. It may also come from a pasted link
+    (.../tree/v1.0). Without one, the current version of the main branch is used.
+    The rules are checked on that version, and its commit is returned, so the
+    deployment runs exactly the version that was checked.
 
     This is a light check with the public Hub API: the model exists and is public,
     is made with a library the loader supports (`transformers`, `timm`,
@@ -315,18 +337,35 @@ def check_hf_model(model_id: str):
 
     Returns {"id", "sha", "task"}, with the commit the model was checked on.
     """
-    model_id = normalize_hf_model_id(model_id)
+    model_id, link_revision = parse_hf_model_ref(model_id)
+    revision = (revision or "").strip() or None
+    if revision and link_revision and revision != link_revision:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"The link points to the version '{link_revision}' but the "
+                f"version '{revision}' was given. Give only one of them."
+            ),
+        )
+    revision = revision or link_revision
+    if revision:
+        revision = _check_hf_revision(revision)
 
-    r = session.get(f"https://huggingface.co/api/models/{model_id}", timeout=30)
+    url = f"https://huggingface.co/api/models/{model_id}"
+    if revision:
+        url += f"/revision/{quote(revision, safe='')}"
+    shown = f"'{model_id}' (version '{revision}')" if revision else f"'{model_id}'"
+
+    r = session.get(url, timeout=30)
     if r.status_code in (401, 403, 404):
         raise HTTPException(
             status_code=400,
-            detail=f"'{model_id}' was not found on Hugging Face, or it is private or gated.",
+            detail=f"{shown} was not found on Hugging Face, or it is private or gated.",
         )
     if not r.ok:
         raise HTTPException(
             status_code=502,
-            detail=f"Hugging Face could not be reached to check '{model_id}'.",
+            detail=f"Hugging Face could not be reached to check {shown}.",
         )
     info = r.json()
 
@@ -353,7 +392,7 @@ def check_hf_model(model_id: str):
     if reasons:
         raise HTTPException(
             status_code=400,
-            detail=f"'{model_id}' cannot be deployed with this tool: "
+            detail=f"{shown} cannot be deployed with this tool: "
             + "; ".join(reasons)
             + ".",
         )
@@ -365,13 +404,23 @@ def resolve_hf_model(general: dict):
     Choose the model to deploy with the HF loader, from the "general" section of
     the user configuration.
 
-    A custom model id, if given, wins over the dropdown and is checked now. A
-    dropdown model comes from the catalogue, where it was already checked.
+    A custom model id, if given, wins over the dropdown and is checked now, at
+    the version the user chose (if any). A dropdown model comes from the
+    catalogue, where it was already checked, and is pinned to that commit.
     Returns {"id", "sha", "task"}.
     """
     custom_id = (general.get("custom_model_id") or "").strip()
+    custom_revision = (general.get("custom_model_revision") or "").strip()
     if custom_id:
-        return check_hf_model(custom_id)
+        return check_hf_model(custom_id, custom_revision or None)
+    if custom_revision:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "A version can only be chosen for a custom model. Give the "
+                "custom model too, or leave the version empty."
+            ),
+        )
 
     entry = hf_catalog().get(general.get("model_id") or "")
     if not entry:

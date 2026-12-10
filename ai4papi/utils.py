@@ -244,6 +244,10 @@ HF_LOADER_LIBRARIES = {
 # Every task the HF loader serves, with any library
 HF_LOADER_TASKS = set().union(*HF_LOADER_LIBRARIES.values())
 
+# Hub task names that stand for a task above (as in transformers): models of
+# text-to-speech are tagged "text-to-speech" on the Hub
+HF_TASK_ALIASES = {"text-to-speech": "text-to-audio"}
+
 
 # A version: a branch, a tag ("v1.0"), a pull request ("refs/pr/3") or a commit
 _HF_REVISION_RE = re.compile(r"[\w.-]+(/[\w.-]+)*")
@@ -372,7 +376,8 @@ def check_hf_model(model_id: str, revision: str | None = None):
     reasons = []
     if info.get("private") or info.get("gated") or info.get("disabled"):
         reasons.append("it is not public")
-    task, library = info.get("pipeline_tag"), info.get("library_name")
+    library = info.get("library_name")
+    task = HF_TASK_ALIASES.get(info.get("pipeline_tag"), info.get("pipeline_tag"))
     if library not in HF_LOADER_LIBRARIES:
         reasons.append(
             f"its library is '{library}' (supported: "
@@ -383,6 +388,13 @@ def check_hf_model(model_id: str, revision: str | None = None):
         reasons.append(f"its task '{task}' is not supported")
     elif library in HF_LOADER_LIBRARIES and task not in HF_LOADER_LIBRARIES[library]:
         reasons.append(f"its task '{task}' is not supported for '{library}' models")
+    model_type = (info.get("config") or {}).get("model_type")
+    if task == "table-question-answering" and model_type not in (None, "tapas"):
+        # transformers 5 removed TAPEX; its pipeline runs TAPAS models only
+        reasons.append(
+            f"only TAPAS models can answer questions on tables "
+            f"(this is a '{model_type}' model)"
+        )
     tags = info.get("tags") or []
     if "custom_code" in tags or (info.get("config") or {}).get("auto_map"):
         reasons.append("it needs custom code")
@@ -396,7 +408,7 @@ def check_hf_model(model_id: str, revision: str | None = None):
             + "; ".join(reasons)
             + ".",
         )
-    return {"id": info["id"], "sha": info["sha"], "task": info["pipeline_tag"]}
+    return {"id": info["id"], "sha": info["sha"], "task": task}
 
 
 def resolve_hf_model(general: dict):

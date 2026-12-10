@@ -468,3 +468,22 @@ def test_version_without_custom_model_is_refused(hub, catalogue):
             }
         )
     assert "custom model" in err.value.detail
+
+
+def test_text_to_speech_models_are_text_to_audio(hub):
+    answers, _ = hub
+    answers["a/voice"] = FakeResponse(
+        200, {**GOOD, "id": "a/voice", "pipeline_tag": "text-to-speech"}
+    )
+    assert utils.check_hf_model("a/voice")["task"] == "text-to-audio"
+
+
+def test_table_models_must_be_tapas(hub):
+    answers, _ = hub
+    table = {**GOOD, "id": "a/b", "pipeline_tag": "table-question-answering"}
+    answers["a/b"] = FakeResponse(200, {**table, "config": {"model_type": "bart"}})
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model("a/b")
+    assert "only TAPAS models" in err.value.detail
+    answers["a/b"] = FakeResponse(200, {**table, "config": {"model_type": "tapas"}})
+    assert utils.check_hf_model("a/b")["task"] == "table-question-answering"

@@ -11,7 +11,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPBearer
 
-from ai4papi import auth, quotas, schemas, utils
+from ai4papi import auth, quotas, schemas, scilifelab_serve, utils
 from ai4papi import energy as energy_accounting
 from ai4papi.wattnet import green_director
 import ai4papi.conf as papiconf
@@ -263,6 +263,22 @@ def create_deployment(
 
     # Utils validate conf
     user_conf = utils.validate_conf(user_conf)
+
+    # SciLifeLab Serve apps: start with at least the hardware Serve gives the app
+    # (eg. 32 GB of RAM), within the tool limits. Done before the quota checks.
+    if tool_name == "ai4os-scilifelab-serve":
+        app_id = user_conf["general"]["app_id"]
+        app = get_scilifelab_apps().get(app_id)
+        if app is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{app_id} is not an available SciLifeLab Serve app.",
+            )
+        user_conf["hardware"] = scilifelab_serve.apply_app_resources(
+            hardware=user_conf["hardware"],
+            resources=app.get("resources", {}),
+            limits=quotas.limit_resources(item_name=tool_name, vo=vo),
+        )
 
     # Check if the provided configuration is within the job quotas
     # We only do this for tools that have a "hardware" section in the conf

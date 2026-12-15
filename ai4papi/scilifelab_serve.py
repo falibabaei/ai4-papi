@@ -6,8 +6,13 @@ Each Serve app is its own Docker image, so there is nothing to test or to load i
 shared runtime: we only need, for each app, the Docker image, the tag and the port.
 
 Where that information lives:
-* The Serve OpenAPI (`/openapi/v1/public-apps`) lists the public apps and their status,
-  but does not expose the Docker image nor the port.
+* The Serve OpenAPI (`/openapi/v1/public-apps`) lists the public apps and their status.
+  From the Serve release of January 2027, each app also has a `doi` and a `deployment`
+  block with what Serve uses on its own cluster: image, port, `cpu_lim`, `ram_lim`,
+  `gpu_lim`, `ephmem_lim`, `mounted_volume`, `user_id`, ... When an app has this block,
+  we use it. Before that release, the image and port are not in this API.
+  To test with an example file before the release, set the environment variable
+  `SCILIFELAB_SERVE_APPS_FILE` to the path of a JSON file in the same format.
 * Every public Serve app gets a DataCite DOI (prefix 10.82595). The DataCite record has
   the Docker image (relatedIdentifier `IsVariantFormOf`) and a `TechnicalInfo`
   description with the image, the port and the volume settings:
@@ -17,11 +22,16 @@ Where that information lives:
   `identifiers` in the DataCite list endpoint).
 
 We join both sources on the Serve app id and keep only the apps we can run as they are.
+The `deployment` block wins when present; DataCite then only adds the source code,
+the publications and the concept DOI (and is optional).
 
 This module does not import FastAPI so that it can be unit-tested on its own.
 """
 
 from collections import defaultdict
+import json
+import math
+import os
 import re
 from urllib.parse import urlparse
 
@@ -37,6 +47,8 @@ SERVE_DOMAIN = "serve.scilifelab.se"
 # Registries Serve pulls from (Docker Hub and GitHub Container Registry)
 ALLOWED_REGISTRIES = {"docker.io", "ghcr.io"}
 PORT_RANGE = (3000, 9999)  # ports allowed by Serve
+# App types we do not deploy (TissUUmaps apps are run by Serve from its own image)
+EXCLUDED_APP_TYPES = {"tissuumaps app"}
 TIMEOUT = 30  # seconds
 
 session = requests.Session()
@@ -207,6 +219,91 @@ def latest_records(records: list[dict]) -> dict[int, dict]:
     return out
 
 
+_UNITS_MIB = {
+    "": 1 / 2**20,  # bytes
+    "k": 1e3 / 2**20,
+    "m": 1e6 / 2**20,
+    "g": 1e9 / 2**20,
+    "t": 1e12 / 2**20,
+    "ki": 1 / 2**10,
+    "mi": 1,
+    "gi": 2**10,
+    "ti": 2**20,
+}
+
+
+def parse_cpu(value) -> int | None:
+    """Kubernetes CPU quantity ("2000m", "2", 2) -> number of cores, rounded up."""
+    if value in (None, ""):
+        return None
+    text = str(value).strip().lower()
+    try:
+        cores = float(text[:-1]) / 1000 if text.endswith("m") else float(text)
+    except ValueError:
+        return None
+    return max(1, math.ceil(cores))
+
+
+def parse_memory_mib(value) -> int | None:
+    """Kubernetes memory quantity ("4Gi", "5000Mi", "100M") -> MiB, rounded up."""
+    if value in (None, ""):
+        return None
+    match = re.fullmatch(r"\s*([0-9.]+)\s*([a-zA-Z]*)\s*", str(value))
+    if not match or match.group(2).lower() not in _UNITS_MIB:
+        return None
+    return math.ceil(float(match.group(1)) * _UNITS_MIB[match.group(2).lower()])
+
+
+def parse_deployment(deployment: dict) -> dict:
+    """
+    Parse the `deployment` block of the Serve public apps API (Serve >= Jan 2027):
+    the parameters Serve uses to run the app on its own cluster.
+    """
+    port = deployment.get("port")
+    try:
+        port = int(port) if port is not None else None
+    except (TypeError, ValueError):
+        port = None
+
+    mounted = bool(deployment.get("mounted_volume"))
+    mount_path = deployment.get("mounted_volume_path") or ""
+    resources = {
+        "cpu_num": parse_cpu(deployment.get("cpu_lim")),
+        "ram": parse_memory_mib(deployment.get("ram_lim")),
+        "disk": parse_memory_mib(deployment.get("ephmem_lim")),
+        "gpu_num": deployment.get("gpu_lim"),
+    }
+    return {
+        "image": split_image(deployment.get("image") or ""),
+        "port": port,
+        "mounted_volume": mounted,
+        # "/" is sent when there is no volume
+        "mount_path": mount_path if mounted and mount_path != "/" else "",
+        "user_id": deployment.get("user_id"),
+        "chart": deployment.get("chart") or "",
+        "resources": {k: v for k, v in resources.items() if v is not None},
+    }
+
+
+def apply_app_resources(hardware: dict, resources: dict, limits: dict) -> dict:
+    """
+    Raise the user's hardware request to at least what the app uses on Serve, so that
+    eg. an app that needs 32 GB of RAM does not start with the 4 GB default.
+    Values stay within the tool's ranges (`limits`, as from quotas.limit_resources),
+    so quota checks still apply. The user can always ask for more than Serve uses.
+    """
+    out = dict(hardware)
+    for key, value in (resources or {}).items():
+        if key not in out or value is None:
+            continue
+        new = max(out[key], value)
+        allowed = (limits.get(key) or {}).get("range")
+        if allowed:
+            new = min(new, allowed[1])
+        out[key] = new
+    return out
+
+
 def _app_key(url: str, serve_id: int) -> str:
     host = urlparse(url or "").hostname or ""
     if host.endswith(f".{SERVE_DOMAIN}"):
@@ -227,14 +324,27 @@ def build_catalog(
     Join the Serve public apps with their DataCite records.
 
     Parameters:
-    * apps: items of the Serve OpenAPI `/public-apps` (`data` list)
-    * records: raw DataCite records (`data` list of `/dois`)
+    * apps: items of the Serve OpenAPI `/public-apps` (`data` list). When an app has a
+      `deployment` block (Serve >= Jan 2027), image, port, volume and resources come
+      from it; otherwise from the DataCite record.
+    * records: raw DataCite records (`data` list of `/dois`); can be empty when every
+      app has a `deployment` block.
 
     Returns:
     * catalog: {app_key: entry}, app_key being the Serve subdomain (eg. "admet-ai")
     * skipped: {app name: reason}, apps that cannot be deployed as they are
     """
     parsed = latest_records([parse_datacite_record(r) for r in records])
+    empty_rec = {
+        "doi": "",
+        "concept_doi": "",
+        "title": "",
+        "description": "",
+        "deployment_url": "",
+        "source_code": "",
+        "publications": [],
+        "record_url": "",
+    }
 
     catalog, skipped = {}, {}
     for app in apps:
@@ -251,21 +361,41 @@ def build_catalog(
         if app.get("app_status") not in (None, "Running"):
             skipped[name] = f"status {app.get('app_status')}"
             continue
+        if (app.get("app_type") or "").lower() in EXCLUDED_APP_TYPES:
+            skipped[name] = f"app type {app.get('app_type')} not supported"
+            continue
 
         rec = parsed.get(serve_id)
-        if rec is None:
-            skipped[name] = "no DataCite record"
+        if app.get("deployment"):
+            # Serve >= Jan 2027: deployment parameters in the Serve API itself
+            run = parse_deployment(app["deployment"])
+            source = "serve-api"
+        elif rec is not None:
+            run = {
+                "image": rec["image"],
+                "port": rec["port"],
+                "mounted_volume": rec["mounted_volume"],
+                "mount_path": rec["mount_path"],
+                "user_id": None,
+                "chart": "",
+                "resources": {},
+            }
+            source = "datacite"
+        else:
+            skipped[name] = "no deployment info and no DataCite record"
             continue
-        if rec["image"] is None:
+        rec = rec or empty_rec
+
+        if run["image"] is None:
             skipped[name] = "no Docker image in metadata"
             continue
-        if rec["image"]["registry"] not in ALLOWED_REGISTRIES:
-            skipped[name] = f"registry {rec['image']['registry']} not allowed"
+        if run["image"]["registry"] not in ALLOWED_REGISTRIES:
+            skipped[name] = f"registry {run['image']['registry']} not allowed"
             continue
-        if rec["port"] is None or not (PORT_RANGE[0] <= rec["port"] <= PORT_RANGE[1]):
-            skipped[name] = f"invalid port {rec['port']}"
+        if run["port"] is None or not (PORT_RANGE[0] <= run["port"] <= PORT_RANGE[1]):
+            skipped[name] = f"invalid port {run['port']}"
             continue
-        if rec["mounted_volume"]:
+        if run["mounted_volume"]:
             # The volume holds data uploaded by the author on Serve, we cannot get it
             skipped[name] = "needs a mounted volume"
             continue
@@ -282,16 +412,21 @@ def build_catalog(
             "description": app.get("description") or rec["description"],
             "app_type": app.get("app_type", ""),
             "serve_url": url,
-            "docker_image": rec["image"]["image"],
-            "docker_tag": rec["image"]["tag"],
-            "port": rec["port"],
+            "docker_image": run["image"]["image"],
+            "docker_tag": run["image"]["tag"],
+            "port": run["port"],
             "subpath": _subpath(url) or _subpath(rec["deployment_url"]),
-            "doi": rec["doi"],
+            # Hardware Serve gives the app: cpu_num, ram (MiB), disk (MiB), gpu_num
+            "resources": run["resources"],
+            "user_id": run["user_id"],
+            "serve_chart": run["chart"],
+            "doi": (app.get("doi") or rec["doi"] or "").lower(),
             "concept_doi": rec["concept_doi"],
             "source_code": rec["source_code"],
             "publications": rec["publications"],
             "record_url": rec["record_url"],
             "updated_on": app.get("updated_on", ""),
+            "metadata_source": source,
         }
 
     catalog = dict(sorted(catalog.items(), key=lambda kv: kv[1]["title"].lower()))
@@ -304,6 +439,14 @@ def build_catalog(
 
 
 def fetch_public_apps() -> list[dict]:
+    """
+    Serve public apps. If `SCILIFELAB_SERVE_APPS_FILE` is set, read them from that
+    JSON file instead (same format as the API), to test before a Serve release.
+    """
+    path = os.getenv("SCILIFELAB_SERVE_APPS_FILE")
+    if path:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f).get("data", [])
     r = session.get(SERVE_API, timeout=TIMEOUT)
     r.raise_for_status()
     return r.json().get("data", [])
@@ -333,9 +476,18 @@ def fetch_datacite_records(page_size: int = 1000) -> list[dict]:
 def get_catalog() -> dict[str, dict]:
     """
     Deployable SciLifeLab Serve apps, cached for one day.
-    If a source is down, the exception is raised and nothing is cached.
+    If a needed source is down, the exception is raised and nothing is cached.
+    DataCite is optional when every app has a `deployment` block.
     """
-    catalog, skipped = build_catalog(fetch_public_apps(), fetch_datacite_records())
+    apps = fetch_public_apps()
+    try:
+        records = fetch_datacite_records()
+    except Exception as e:
+        if not all(a.get("deployment") for a in apps):
+            raise
+        print(f"[warning] SciLifeLab Serve: DataCite unavailable ({e}), skipping it")
+        records = []
+    catalog, skipped = build_catalog(apps, records)
     if skipped:
         print(f"[info] SciLifeLab Serve: {len(catalog)} apps, {len(skipped)} skipped")
     return catalog

@@ -101,6 +101,16 @@ GOOD = {
 }
 
 
+# the real function, before the fixture below replaces it in every test
+_SUPPORTED_MODEL_TYPES = utils.hf_supported_model_types
+
+
+@pytest.fixture(autouse=True)
+def no_supported_list(monkeypatch):
+    """No list of supported architectures, unless a test gives one."""
+    monkeypatch.setattr(utils, "hf_supported_model_types", lambda: None)
+
+
 @pytest.fixture
 def hub(monkeypatch):
     """Fake Hub: maps a model id to a FakeResponse, records the calls."""
@@ -487,3 +497,70 @@ def test_table_models_must_be_tapas(hub):
     assert "only TAPAS models" in err.value.detail
     answers["a/b"] = FakeResponse(200, {**table, "config": {"model_type": "tapas"}})
     assert utils.check_hf_model("a/b")["task"] == "table-question-answering"
+
+
+# --- architectures the loader image can run --------------------------------------
+SUPPORTED = {
+    "transformers": "5.24.1",
+    "model_types": ["bert", "vit", "distilbert"],
+    "timm": "1.0.31",
+    "timm_architectures": ["resnet50"],
+}
+
+
+@pytest.fixture
+def supported(monkeypatch):
+    monkeypatch.setattr(utils, "hf_supported_model_types", lambda: SUPPORTED)
+
+
+def test_known_architecture_passes(hub, supported):
+    answers, _ = hub
+    vit = {**GOOD, "id": "a/b", "config": {"model_type": "vit"}}
+    answers["a/b"] = FakeResponse(200, vit)
+    assert utils.check_hf_model("a/b")["id"] == "a/b"
+
+
+def test_unknown_model_type_is_refused(hub, supported):
+    answers, _ = hub
+    answers["a/b"] = FakeResponse(
+        200, {**GOOD, "id": "a/b", "config": {"model_type": "brand_new_arch"}}
+    )
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model("a/b")
+    assert (
+        "model type 'brand_new_arch' is not supported by transformers 5.24.1"
+        in err.value.detail
+    )
+
+
+def test_timm_architecture_is_checked(hub, supported):
+    answers, _ = hub
+    timm = {**GOOD, "library_name": "timm", "config": {}}
+    answers["timm/resnet50.a1_in1k"] = FakeResponse(
+        200, {**timm, "id": "timm/resnet50.a1_in1k"}
+    )
+    assert utils.check_hf_model("timm/resnet50.a1_in1k")["id"]
+    answers["timm/fancynet.in1k"] = FakeResponse(
+        200, {**timm, "id": "timm/fancynet.in1k"}
+    )
+    with pytest.raises(HTTPException) as err:
+        utils.check_hf_model("timm/fancynet.in1k")
+    assert "timm architecture 'fancynet'" in err.value.detail
+
+
+def test_without_the_list_nothing_is_checked(hub):
+    answers, _ = hub
+    answers["a/b"] = FakeResponse(
+        200, {**GOOD, "id": "a/b", "config": {"model_type": "brand_new_arch"}}
+    )
+    assert utils.check_hf_model("a/b")["id"] == "a/b"
+
+
+def test_supported_list_errors_mean_no_check(monkeypatch):
+    def fail(url, **kwargs):
+        raise OSError("GitHub down")
+
+    monkeypatch.setattr(utils.session, "get", fail)
+    # without the day-long cache of cachetools
+    load = getattr(_SUPPORTED_MODEL_TYPES, "__wrapped__", _SUPPORTED_MODEL_TYPES)
+    assert load() is None

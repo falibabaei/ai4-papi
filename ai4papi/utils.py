@@ -211,6 +211,61 @@ def hf_catalog():
     return response.json()
 
 
+@cached(cache=TTLCache(maxsize=1, ttl=24 * 60 * 60))
+def hf_supported_model_types():
+    """
+    Load the architectures the HF loader's Docker image can run.
+
+    The loader's weekly workflow publishes them, with the same transformers
+    and timm versions as the image: {"transformers": version, "model_types":
+    [...], "timm": version, "timm_architectures": [...]}. Returns None if
+    the list cannot be read; custom models are then not checked for it
+    (the loader still checks at start).
+    """
+    url = "https://raw.githubusercontent.com/ai4os/ai4os-hf-loader/refs/heads/main/models/supported_model_types.json"
+    try:
+        response = session.get(url, timeout=30)
+        response.raise_for_status()
+        table = response.json()
+    except Exception:
+        return None
+    return table if isinstance(table, dict) else None
+
+
+def hf_unsupported_architecture(model_id: str, library: str, model_config: dict):
+    """
+    Why the HF loader's image cannot run a model's architecture, or None.
+
+    transformers and sentence-transformers models are checked by the
+    "model_type" of their config.json, timm models by their architecture
+    (the config's "architecture", else the name of a timm/... repository).
+    None also when it cannot be told (no list, no model type).
+    """
+    table = hf_supported_model_types()
+    if not table:
+        return None
+    if library in ("transformers", "sentence-transformers"):
+        model_type = model_config.get("model_type")
+        known = table.get("model_types")
+        if model_type and known and model_type not in known:
+            return (
+                f"its model type '{model_type}' is not supported by "
+                f"transformers {table.get('transformers')} in the loader image"
+            )
+    elif library == "timm":
+        owner, _, name = model_id.partition("/")
+        architecture = model_config.get("architecture") or (
+            name.split(".", 1)[0] if owner == "timm" else None
+        )
+        known = table.get("timm_architectures")
+        if architecture and known and architecture not in known:
+            return (
+                f"its timm architecture '{architecture}' is not supported by "
+                f"timm {table.get('timm')} in the loader image"
+            )
+    return None
+
+
 # Libraries the HF loader can load, and the tasks it serves for each (keep in
 # sync with hfloader/backends.py and hfloader/tasks.py of ai4os/ai4os-hf-loader)
 HF_LOADER_LIBRARIES = {
@@ -389,6 +444,11 @@ def check_hf_model(model_id: str, revision: str | None = None):
     elif library in HF_LOADER_LIBRARIES and task not in HF_LOADER_LIBRARIES[library]:
         reasons.append(f"its task '{task}' is not supported for '{library}' models")
     model_type = (info.get("config") or {}).get("model_type")
+    unsupported = hf_unsupported_architecture(
+        info.get("id") or model_id, library, info.get("config") or {}
+    )
+    if unsupported:
+        reasons.append(unsupported)
     if task == "table-question-answering" and model_type not in (None, "tapas"):
         # transformers 5 removed TAPEX; its pipeline runs TAPAS models only
         reasons.append(

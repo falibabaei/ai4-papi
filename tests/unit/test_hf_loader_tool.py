@@ -160,6 +160,7 @@ def test_ineligible_custom_model_lists_all_reasons(hub):
     "library, task",
     [
         ("timm", "image-classification"),
+        ("timm", "image-feature-extraction"),
         ("sentence-transformers", "sentence-similarity"),
         ("sentence-transformers", "feature-extraction"),
         ("transformers", "zero-shot-image-classification"),

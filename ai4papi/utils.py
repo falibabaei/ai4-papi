@@ -292,7 +292,7 @@ HF_LOADER_LIBRARIES = {
         "text-to-audio",
         "video-classification",
     },
-    "timm": {"image-classification"},
+    "timm": {"image-classification", "image-feature-extraction"},
     "sentence-transformers": {"sentence-similarity", "feature-extraction"},
 }
 
